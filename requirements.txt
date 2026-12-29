@@ -7,3 +7,5 @@ numpy
 matplotlib
 pydantic
 python-multipart
+pytest
+httpx2
