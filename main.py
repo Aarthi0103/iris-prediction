@@ -1,79 +1,62 @@
+from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI, Request, Form
-from fastapi.templating import Jinja2Templates
-from fastapi.staticfiles import StaticFiles
 import joblib
 import numpy as np
-import traceback
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
-app = FastAPI()
+BASE = Path(__file__).parent
+ml_models = {}
 
-# Load model
-model = joblib.load("iris_pipeline.pkl")
 
-templates = Jinja2Templates(directory="templates")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    ml_models["pipeline"] = joblib.load(BASE / "iris_pipeline.pkl")
+    yield
+    ml_models.clear()
 
-app.mount("/static", StaticFiles(directory="static"), name="static")
+
+app = FastAPI(lifespan=lifespan)
+
+if (BASE / "static").is_dir():
+    app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 
 
 @app.get("/")
-async def home(request: Request):
-    return templates.TemplateResponse(
-        "index.html",
-        {"request": request}
-    )
+def home():
+    for folder in ("templates", "static", "."):
+        page = BASE / folder / "index.html"
+        if page.exists():
+            return FileResponse(page)
+    raise HTTPException(404, "index.html dorakaledu")
+
+
+def clean_name(label):
+    if isinstance(label, (int, np.integer)):
+        return ["setosa", "versicolor", "virginica"][int(label)]
+    return str(label).replace("Iris-", "").replace("Iris ", "")
 
 
 @app.post("/predict")
-async def predict(
-    request: Request,
-    sepal_length: float = Form(...),
-    sepal_width: float = Form(...),
-    petal_length: float = Form(...),
-    petal_width: float = Form(...)
-):
+async def predict(request: Request):
+    if "application/json" in request.headers.get("content-type", ""):
+        payload = await request.json()
+    else:
+        payload = await request.form()
 
-    try:
-        data = np.array([[
-            sepal_length,
-            sepal_width,
-            petal_length,
-            petal_width
-        ]])
+    values = list(payload.values())
+    if len(values) == 1 and isinstance(values[0], list):
+        values = values[0]
+    if len(values) != 4:
+        raise HTTPException(400, "4 values kavali")
 
-        print("Input Data:", data)
+    data = np.array([values], dtype=float)
+    model = ml_models["pipeline"]
+    result = {"predicted_class": clean_name(model.predict(data)[0])}
 
-        prediction = model.predict(data)[0]
 
-        print("Prediction:", prediction)
 
-        # Handle model output
-        if isinstance(prediction, (int, np.integer)):
-            flower_names = {
-                0: "Iris Setosa",
-                1: "Iris Versicolor",
-                2: "Iris Virginica"
-            }
-            result = flower_names.get(int(prediction), str(prediction))
-        else:
-            result = str(prediction)
-
-        return templates.TemplateResponse(
-            "index.html",
-            {
-                "request": request,
-                "prediction": result
-            }
-        )
-
-    except Exception as e:
-        traceback.print_exc()
-
-        return templates.TemplateResponse(
-            "index.html",
-            {
-                "request": request,
-                "error": str(e)
-            },
-            status_code=500
-        )
+    return result
+    
